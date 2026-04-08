@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Auditoria de Estoque Profissional</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.4.7/peerjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/signature_pad@4.1.7/dist/signature_pad.umd.min.js"></script>
+
+    <style>
+        :root { --primary: #1e40af; --accent: #f59e0b; --bg: #f8fafc; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); margin: 0; padding: 15px; display: flex; flex-direction: column; align-items: center; }
+        .container { width: 100%; max-width: 480px; background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); box-sizing: border-box; }
+        .hidden { display: none !important; }
+        
+        .btn { width: 100%; padding: 14px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; margin-top: 10px; font-size: 1rem; transition: 0.3s; }
+        .btn-primary { background: var(--primary); color: white; }
+        .btn-secondary { background: #e2e8f0; color: #475569; }
+        
+        .data-card { background: #ffffff; border: 1px solid #e2e8f0; padding: 12px; border-radius: 8px; margin-bottom: 8px; border-left: 5px solid var(--primary); }
+        .data-card label { font-size: 0.7rem; color: #64748b; font-weight: bold; text-transform: uppercase; display: block; }
+        .data-card span { font-size: 1.1rem; color: #1e293b; font-weight: 600; }
+        
+        .qty-highlight { border-left-color: var(--accent); background: #fffbeb; }
+        
+        #sig-canvas { border: 2px dashed #cbd5e1; border-radius: 8px; width: 100%; height: 150px; background: #fff; margin-top: 10px; }
+        input[type="number"] { width: 100%; padding: 15px; font-size: 1.8rem; text-align: center; border: 2px solid #cbd5e1; border-radius: 10px; margin: 10px 0; box-sizing: border-box; }
+    </style>
+</head>
+<body>
+
+    <div id="screen-start" class="container">
+        <h2 style="text-align: center; color: var(--primary);">Estoque Master</h2>
+        
+        <div id="info-status" style="background: #f1f5f9; padding: 15px; border-radius: 8px; text-align: center; margin-bottom: 15px;">
+            <div id="txt-status" style="font-weight: bold;">⚠️ Nenhuma Planilha Ativa</div>
+            <small id="txt-detail">Carregue o arquivo Excel para começar.</small>
+        </div>
+
+        <input type="file" id="excelInput" accept=".xlsx, .xls" style="display: none;">
+        <button class="btn btn-secondary" onclick="document.getElementById('excelInput').click()">📁 Selecionar Planilha (B7+)</button>
+        
+        <button id="btn-open-conf" class="btn btn-primary hidden" onclick="startAudit()">🚀 Iniciar Conferência</button>
+        
+        <div id="qr-block" class="hidden" style="text-align: center; margin-top: 20px; border-top: 1px solid #eee; padding-top: 15px;">
+            <div id="qrcode-img" style="display: inline-block;"></div>
+            <p style="font-size: 0.8rem; color: var(--primary); font-weight: bold;">Escaneie para sincronizar o Celular</p>
+        </div>
+    </div>
+
+    <div id="screen-audit" class="container hidden">
+        <div class="data-card"><label>Material</label><span id="out-mat">-</span></div>
+        <div class="data-card"><label>Descrição</label><span id="out-desc">-</span></div>
+        <div class="data-card"><label>Posição</label><span id="out-pos">-</span></div>
+        <div class="data-card qty-highlight"><label>Qtd. Sistema (E)</label><span id="out-qty">-</span></div>
+        <div class="data-card"><label>Última Movimentação (G)</label><span id="out-mov">-</span></div>
+
+        <div style="margin-top: 15px;">
+            <label style="font-size: 0.8rem; font-weight: bold;">CONTAGEM FÍSICA:</label>
+            <input type="number" id="num-check" placeholder="0" inputmode="numeric">
+        </div>
+
+        <div style="display: flex; gap: 10px;">
+            <button class="btn btn-secondary" onclick="nav(-1)">⬅</button>
+            <button class="btn btn-secondary" onclick="nav(1)">➡</button>
+        </div>
+        
+        <p style="text-align: center; font-size: 0.9rem; margin: 10px 0;">Item <b id="count-now">0</b> de <b id="count-total">0</b></p>
+        <button class="btn btn-primary" style="background: #000;" onclick="goFinish()">Finalizar e Assinar</button>
+    </div>
+
+    <div id="screen-finish" class="container hidden">
+        <h2 style="text-align: center;">Assinatura</h2>
+        <canvas id="sig-canvas"></canvas>
+        <button class="btn btn-secondary" onclick="pad.clear()" style="font-size: 0.8rem; padding: 5px;">Limpar</button>
+        <button class="btn btn-primary" onclick="exportPDF()" style="background: #059669;">Gerar Relatório PDF</button>
+        <button class="btn btn-secondary" onclick="backAudit()">Voltar</button>
+    </div>
+
+<script>
+    const { jsPDF } = window.jspdf;
+    let db = JSON.parse(localStorage.getItem('audit_db')) || [];
+    let answers = {};
+    let cursor = 0;
+    let peer, conn, pad;
+
+    // Função para converter data do Excel (Serial para String)
+    function excelDate(serial) {
+        if (!serial || isNaN(serial)) return serial || '--/--/----';
+        const date = new Date(Math.round((serial - 25569) * 86400 * 1000));
+        return date.toLocaleDateString('pt-BR');
+    }
+
+    window.onload = () => {
+        refreshUI();
+        pad = new SignaturePad(document.getElementById('sig-canvas'));
+        
+        const urlParams = new URLSearchParams(window.location.search);
+        if (urlParams.has('join')) connectPeer(urlParams.get('join'));
+    };
+
+    function refreshUI() {
+        if (db.length > 0) {
+            document.getElementById('txt-status').innerText = "✅ Planilha Carregada";
+            document.getElementById('txt-detail').innerText = `${db.length} itens encontrados.`;
+            document.getElementById('btn-open-conf').classList.remove('hidden');
+            document.getElementById('qr-block').classList.remove('hidden');
+            setupPeer();
+        }
+    }
+
+    // Leitura do Excel
+    document.getElementById('excelInput').addEventListener('change', function(e) {
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+            const data = new Uint8Array(evt.target.result);
+            const wb = XLSX.read(data, {type: 'array'});
+            const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: "A", range: 6});
+            
+            db = [];
+            for(let r of rows) {
+                if(!r.B) break;
+                db.push({
+                    mat: r.B,
+                    desc: r.C || 'Sem Descrição',
+                    pos: r.D || 'S/P',
+                    qty: parseFloat(r.E) || 0,
+                    mov: excelDate(r.G) // Corrigindo a data da coluna G
+                });
+            }
+            localStorage.setItem('audit_db', JSON.stringify(db));
+            refreshUI();
+            alert("Sucesso! Planilha carregada e salva no site.");
+        };
+        reader.readAsArrayBuffer(e.target.files[0]);
+    });
+
+    // Comunicação entre dispositivos
+    function setupPeer() {
+        if(peer) return;
+        peer = new Peer();
+        peer.on('open', id => {
+            const link = window.location.href.split('?')[0] + '?join=' + id;
+            document.getElementById('qrcode-img').innerHTML = "";
+            new QRCode(document.getElementById('qrcode-img'), { text: link, width: 150, height: 150 });
+        });
+        peer.on('connection', c => {
+            conn = c;
+            conn.on('open', () => conn.send(db));
+        });
+    }
+
+    function connectPeer(id) {
+        document.getElementById('screen-start').innerHTML = "<h2>Conectando...</h2><p>Recebendo dados do computador principal...</p>";
+        const mPeer = new Peer();
+        mPeer.on('open', () => {
+            const mConn = mPeer.connect(id);
+            mConn.on('data', data => {
+                localStorage.setItem('audit_db', JSON.stringify(data));
+                window.location.href = window.location.href.split('?')[0]; // Reinicia com os dados
+            });
+        });
+    }
+
+    // Lógica da Conferência
+    function startAudit() {
+        document.getElementById('screen-start').classList.add('hidden');
+        document.getElementById('screen-audit').classList.remove('hidden');
+        render();
+    }
+
+    function render() {
+        const item = db[cursor];
+        document.getElementById('out-mat').innerText = item.mat;
+        document.getElementById('out-desc').innerText = item.desc;
+        document.getElementById('out-pos').innerText = item.pos;
+        document.getElementById('out-qty').innerText = item.qty;
+        document.getElementById('out-mov').innerText = item.mov;
+        document.getElementById('count-now').innerText = cursor + 1;
+        document.getElementById('count-total').innerText = db.length;
+        
+        const inp = document.getElementById('num-check');
+        inp.value = answers[cursor] || '';
+        inp.oninput = (e) => { answers[cursor] = e.target.value; };
+    }
+
+    function nav(step) {
+        let n = cursor + step;
+        if(n >= 0 && n < db.length) { cursor = n; render(); }
+    }
+
+    function goFinish() {
+        document.getElementById('screen-audit').classList.add('hidden');
+        document.getElementById('screen-finish').classList.remove('hidden');
+    }
+
+    function backAudit() {
+        document.getElementById('screen-finish').classList.add('hidden');
+        document.getElementById('screen-audit').classList.remove('hidden');
+    }
+
+    function exportPDF() {
+        if(pad.isEmpty()) return alert("Assine o relatório antes de exportar.");
+        
+        const doc = new jsPDF();
+        doc.setFontSize(16);
+        doc.text("Relatório de Auditoria de Estoque", 14, 20);
+        doc.setFontSize(10);
+        doc.text(`Gerado em: ${new Date().toLocaleString()}`, 14, 27);
+
+        const table = db.map((item, i) => [
+            item.mat, item.desc, item.pos, item.qty, answers[i] || 0, (parseFloat(answers[i]) === item.qty ? "OK" : "DIVERGENTE")
+        ]);
+
+        doc.autoTable({
+            startY: 35,
+            head: [['Material', 'Descrição', 'Posição', 'Sist.', 'Físico', 'Status']],
+            body: table
+        });
+
+        const sigImg = pad.toDataURL();
+        const y = doc.lastAutoTable.finalY + 20;
+        doc.text("Assinatura do Conferente:", 14, y);
+        doc.addImage(sigImg, 'PNG', 14, y + 5, 50, 20);
+        
+        doc.save(`auditoria_${Date.now()}.pdf`);
+    }
+</script>
+</body>
+</html>
